@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hallucination Probing Guide</title>
+<meta name="claude:search" content="An in-depth study guide to detecting LLM hallucinations from a model's internal states: transformer internals, the residual stream, attention, logit lens, linear probes, lookback ratios and evaluation. It has interactive demos (softmax and entropy, attention lookback heatmap, a trainable probe with ROC curve and layer sweep, a guardrail simulator), annotated PyTorch code and a phase-by-phase project plan with a reading list. Like a textbook chapter crossed with a lab manual.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday learning: a patient lab manual, precise, calm, one alarm colour
+   IDEA an instrument panel bolted onto a transformer: the residual stream is the bus, the probe is a gauge, red means "intercept"
+   PICTURE the residual stream drawn as a pipeline through 36 layers with a probe tapping layer 18 and feeding a guardrail
+   COLOUR steel panel #d5dbe0, white, black ink, alarm red for hallucination, steel blue for grounded; night #16191c
+   TYPE Inter Tight 600/700 for headings + Inter for text + JetBrains Mono for code
+   LAYOUT title across a steel band, diagram full width beneath; then sections of text beside live demos; phone stacks title, picture, text */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#16191c);
+--panel:light-dark(#eef1f3,#1e2327);
+--steel:light-dark(#d5dbe0,#22282d);
+--ink:light-dark(#111416,#eef1f3);
+--mute:light-dark(#4a545e,#a9b2ba);
+--line:light-dark(#c2c9cf,#3a434b);
+--red:light-dark(#cf1d12,#ff6253);
+--safe:light-dark(#2b5d7a,#8cc3e0);
+--code:light-dark(#f6f8f9,#101316);
+--hl:light-dark(#fde2df,#4a1f1b);
+--ok:light-dark(#dcebf3,#1c3442)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,h4{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,52px);font-weight:700}
+h2{font-size:clamp(28px,3.4vw,38px);font-weight:700;margin-bottom:14px}
+h3{font-size:22px;font-weight:600;margin:38px 0 10px}
+h4{font-size:17px;font-weight:600;margin:20px 0 6px}
+p{margin:0 0 14px;max-width:70ch}
+a{color:var(--safe);text-underline-offset:2px}
+ul,ol{padding-left:22px;margin:0 0 14px}
+li{margin-bottom:5px;max-width:68ch}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1120px;margin:0 auto}
+.hero{background:var(--steel)}
+.lede{font-size:18px;max-width:64ch;color:var(--ink);margin-top:14px}
+.meta{color:var(--mute);font-size:14px}
+.scroll,pre{overflow-x:auto}
+.diagram{margin:26px 0 0}
+.diagram svg{display:block;width:100%;min-width:760px;height:auto}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px;max-width:80ch}
+nav.toc{background:var(--bg);border-bottom:1px solid var(--line);z-index:5}
+nav.toc .row{display:flex;gap:4px;overflow-x:auto;max-width:1120px;margin:0 auto;padding:6px max(5vw,16px)}
+nav.toc a{flex:none;color:var(--ink);text-decoration:none;font-weight:500;font-size:15px;padding:10px 12px;border-radius:8px;min-height:44px;display:flex;align-items:center}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--panel)}
+@media(min-width:900px){nav.toc{position:sticky;top:0}}
+section.band+section.band{border-top:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px;align-items:start}
+@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}
+.demo h4{margin-top:0}
+.note{font-size:14px;color:var(--mute)}
+.proj{background:var(--ok);border-radius:12px;padding:16px 18px;margin:18px 0}
+.proj p:last-child,.proj ul:last-child{margin-bottom:0}
+.warnbox{background:var(--hl);border-radius:12px;padding:16px 18px;margin:18px 0}
+.eq{font-family:"JetBrains Mono",monospace;font-size:15px;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0 16px;overflow-x:auto;white-space:pre}
+code{font-family:"JetBrains Mono",monospace;font-size:.9em;overflow-wrap:anywhere;background:var(--code);padding:1px 4px;border-radius:4px}
+.code{position:relative;margin:12px 0 22px}
+.code pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0;font:13.5px/1.55 "JetBrains Mono",monospace}
+.code pre code{background:none;padding:0;overflow-wrap:normal;font-size:inherit}
+.code button{position:absolute;top:8px;right:8px}
+.code .cap{font-weight:600;font-family:"Inter Tight",sans-serif;font-size:16px;margin-bottom:6px}
+.btn{font:500 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.btn:hover{border-color:var(--ink)}
+.btn:focus-visible,input:focus-visible{outline:2px solid var(--safe);outline-offset:2px}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--ink);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-family:"Inter Tight",sans-serif;font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.t-yes{background:var(--ok);color:var(--ink)}
+.t-no{background:var(--hl);color:var(--ink)}
+.t-opt{background:var(--steel);color:var(--ink)}
+.fig{position:relative;min-height:300px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:Inter,sans-serif}
+.lrow{display:grid;grid-template-columns:86px minmax(0,1fr) minmax(0,1.2fr) 52px;gap:10px;align-items:center;margin:4px 0;font-size:15px}
+.bar{height:14px;background:var(--bg);border-radius:4px;overflow:hidden;border:1px solid var(--line)}
+.bar i{display:block;height:100%;background:var(--safe)}
+.lrow output{text-align:right;font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:10px;margin:14px 0}
+.stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font:600 22px "Inter Tight",sans-serif;white-space:nowrap}
+.stat span{font-size:13px;color:var(--mute)}
+.verdict{font-weight:500;min-height:3.2em}
+.lens{display:grid;grid-template-columns:64px 90px minmax(0,1fr) 48px;gap:10px;align-items:center;font-size:15px;margin:3px 0}
+.lens .bar i{background:var(--ink)}
+.hm{display:grid;gap:2px;font-size:12.5px;width:max-content}
+.hm div{width:30px;height:30px;border-radius:3px;display:flex;align-items:center;justify-content:center}
+.hm .lab{width:auto;justify-content:flex-end;padding-right:8px;font-weight:500;font-size:14px}
+.hm .col{height:96px;writing-mode:vertical-rl;transform:rotate(180deg);justify-content:flex-start;align-items:center;font-size:13px}
+.hm .col.c{color:var(--safe);font-weight:600}
+.hm .col.g{color:var(--red);font-weight:600}
+.hm .mask{background:repeating-linear-gradient(45deg,transparent 0 4px,var(--line) 4px 5px)}
+.hm .ratio{width:130px;justify-content:flex-start;gap:6px;font-variant-numeric:tabular-nums}
+.hm .ratio i{display:block;height:10px;background:var(--safe);border-radius:3px}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--mute);margin-top:8px}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+.cm{width:auto;font-size:14px}
+.cm td,.cm th{padding:6px 10px;text-align:center;border:1px solid var(--line)}
+.ex{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:15.5px}
+.ex p{margin-bottom:8px}
+mark.bad{background:var(--hl);color:var(--ink);border-bottom:2px solid var(--red);padding:0 2px}
+mark.good{background:var(--ok);color:var(--ink);padding:0 2px}
+.lbl{font-size:12.5px;font-weight:600;color:var(--red);white-space:nowrap}
+.sent{display:grid;grid-template-columns:minmax(0,1fr) 120px 74px;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
+.sent .bar i{background:var(--red)}
+.out{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-height:90px}
+.phase{display:grid;grid-template-columns:130px minmax(0,1fr);gap:24px;padding:26px 0;border-bottom:1px solid var(--line)}
+.phase .wk{font:700 28px/1.05 "Inter Tight",sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.phase .wk small{display:block;font:500 14px Inter,sans-serif;color:var(--mute);margin-top:6px;white-space:normal}
+.phase h3{margin-top:0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px 28px}
+.done{background:var(--panel);border-radius:10px;padding:10px 14px;font-size:15px;margin-top:6px}
+.done b{font-family:"Inter Tight",sans-serif}
+@media(max-width:600px){.phase{grid-template-columns:minmax(0,1fr);gap:8px}.lrow{grid-template-columns:76px minmax(0,1fr) 46px}.lrow .bar{grid-column:1/-1;grid-row:2}.sent{grid-template-columns:minmax(0,1fr) 64px}.sent .bar{display:none}}
+@media(max-width:600px){table{font-size:13.5px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);font-weight:600;flex:none;max-width:40%}}
+.pulse{animation:flow 6s linear infinite}
+@keyframes flow{from{transform:translateX(0)}to{transform:translateX(690px)}}
+@media(prefers-reduced-motion:reduce){.pulse{animation:none;opacity:0}html{scroll-behavior:auto}}
+.d-ink{stroke:var(--ink);fill:none}
+.d-txt{fill:var(--ink);font-size:15px}
+.d-mute{fill:var(--mute);font-size:13.5px}
+.d-box{fill:var(--bg);stroke:var(--ink);stroke-width:1.5}
+.d-red{fill:var(--red)}
+.d-redbox{fill:var(--hl);stroke:var(--red);stroke-width:2}
+.d-stream{fill:color-mix(in srgb,var(--safe) 30%,var(--bg));stroke:var(--safe);stroke-width:1.5}
+.d-safe{fill:var(--safe)}
+.pg{fill:var(--safe);opacity:.85}
+.ph{fill:var(--red);opacity:.9}
+.ax{stroke:var(--line)}
+.axt{fill:var(--mute);font-size:12.5px}
+.ln{fill:none;stroke:var(--ink);stroke-width:2}
+.lnr{fill:none;stroke:var(--red);stroke-width:2.5}
+.dash{stroke:var(--mute);stroke-dasharray:4 4}
+details{margin:12px 0}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+dl.gl{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:8px 20px;margin:0}
+dl.gl dt{font-weight:600}
+dl.gl dd{margin:0}
+@media(max-width:600px){dl.gl{grid-template-columns:minmax(0,1fr)}dl.gl dd{margin-bottom:8px}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+<h1>Hallucination probing, from the inside out</h1>
+<p class="lede">A study guide for your FYP. It covers how a transformer computes an answer, where a hallucination leaves traces inside it, how to read those traces with cheap probes, and how to turn the readings into a guardrail you can run on a free Kaggle GPU. Every section ends with what it means for your project. The plan for building it is at the end.</p>
+<figure class="diagram scroll">
+<svg viewBox="0 0 1000 350" role="img" aria-label="A token's hidden state flows along the residual stream through 36 layers. Each layer's attention and MLP read from the stream and add back to it. A probe taps the stream at layer 18, produces a risk score, and a guardrail blocks the sentence when the risk is high.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g style="color:var(--ink)">
+<rect class="d-box" x="10" y="96" width="118" height="34" rx="6"/><text class="d-txt" x="69" y="118" text-anchor="middle">document</text>
+<rect class="d-box" x="10" y="140" width="118" height="34" rx="6"/><text class="d-txt" x="69" y="162" text-anchor="middle">question</text>
+<rect class="d-box" x="10" y="184" width="118" height="34" rx="6"/><text class="d-txt" x="69" y="206" text-anchor="middle">answer so far</text>
+<text class="d-mute" x="69" y="84" text-anchor="middle">tokens → embed</text>
+<line class="d-ink" x1="130" y1="165" x2="146" y2="165" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect class="d-stream" x="150" y="150" width="712" height="30" rx="15"/>
+<text class="d-txt" x="300" y="170" font-weight="600" font-size="14">residual stream h: 2048 numbers per token</text>
+<circle class="pulse d-safe" cx="164" cy="165" r="7"/>
+</g>
+<g id="layers" style="color:var(--ink)"></g>
+<g style="color:var(--ink)">
+<line x1="560" y1="180" x2="560" y2="288" stroke="var(--red)" stroke-width="2.5" stroke-dasharray="5 4"/>
+<circle cx="560" cy="165" r="6" class="d-red"/>
+<text x="572" y="296" class="d-mute">forward hook</text>
+<rect class="d-box" x="470" y="298" width="150" height="40" rx="8"/><text class="d-txt" x="545" y="323" text-anchor="middle">probe  σ(w·h + b)</text>
+<line class="d-ink" x1="622" y1="318" x2="660" y2="318" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect class="d-box" x="664" y="298" width="130" height="40" rx="8"/>
+<rect x="676" y="314" width="78" height="10" rx="3" fill="var(--line)"/><rect x="676" y="314" width="64" height="10" rx="3" class="d-red"/>
+<text class="d-txt" x="760" y="324" font-size="14">0.82</text>
+<line class="d-ink" x1="796" y1="318" x2="834" y2="318" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect class="d-redbox" x="838" y="298" width="152" height="40" rx="8"/><text x="914" y="323" text-anchor="middle" font-size="15" font-weight="600" fill="var(--red)">guardrail: hold</text>
+<line class="d-ink" x1="864" y1="165" x2="886" y2="165" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect class="d-box" x="890" y="140" width="100" height="50" rx="8"/><text class="d-txt" x="940" y="161" text-anchor="middle" font-size="13.5">unembed</text><text class="d-txt" x="940" y="181" text-anchor="middle" font-weight="600">"1887"</text>
+</g>
+</svg>
+<figcaption>The picture to keep in your head. Every token's vector rides the residual stream through 36 layers (Qwen2.5-3B). Attention blocks (above) pull information from other tokens, and MLP blocks (below) look up stored knowledge. Each block adds its result back into the stream. Your project taps the stream mid-way with a forward hook and reads it with a probe. Here the probe sees a high risk that "1887" is not grounded, so the guardrail holds it back.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav class="toc" aria-label="Sections"><div class="row">
+<a href="#internals">1 · Inside the transformer</a><a href="#hallucination">2 · Hallucinations</a><a href="#signals">3 · Detection signals</a><a href="#evaluation">4 · Evaluation</a><a href="#code">5 · Code walkthrough</a><a href="#system">6 · The guardrail system</a><a href="#plan">7 · Project plan</a><a href="#reading">8 · Reading list</a>
+</div></nav>
+
+<!-- ============ 1 INTERNALS ============ -->
+<section class="band" id="internals"><div class="wrap">
+<h2>1 · Inside the transformer: a model is a stack of edits to one vector</h2>
+<p>"Black box" really means "too many numbers to read by eye". The structure itself is simple and fully visible to you: you load the weights, you run the forward pass, and you can stop it anywhere to look. This section follows one token from text to prediction.</p>
+
+<h3>1.1 Text becomes tokens, tokens become vectors</h3>
+<div class="two"><div>
+<p>The model never sees characters. A <b>tokenizer</b> splits text into sub-word pieces and maps each to an integer id. Qwen2.5 has a vocabulary of about 151k tokens. Each id selects one row of the <b>embedding matrix</b> <code>W_E</code> (vocab × d_model), giving a vector of <code>d_model</code> numbers: 2048 for Qwen2.5-3B.</p>
+<p>That vector is the token's starting state <code>h₀</code>. From here on, everything the model "thinks" about that position lives in a vector of the same size.</p>
+<p class="note">Qwen splits numbers into single digits, so "1889" becomes four tokens. This matters later: when you label a hallucinated span, you must map character offsets to token positions correctly (Code step 4).</p>
+</div>
+<div class="panel"><h4>Worked example</h4>
+<div class="eq">text   : "completed in 1889"
+tokens : ["completed", " in", " ", "1", "8", "8", "9"]
+ids    : [ 29397,      304,  220, 16,  23,  23,  24 ]
+h₀     : 7 vectors, each [2048 numbers]
+tensor : shape (batch=1, seq=7, d_model=2048)</div>
+<p class="note">The split and ids are illustrative. Run <code>tok.tokenize("completed in 1889")</code> to see the real ones.</p></div></div>
+
+<h3>1.2 The residual stream: the model's working memory</h3>
+<div class="two"><div>
+<p>The most useful mental model in interpretability comes from <a href="https://transformer-circuits.pub/2021/framework/index.html">Elhage et al. (2021)</a>. Each layer does not <em>replace</em> the vector. It <b>adds</b> to it:</p>
+<div class="eq">h ← h + Attention_ℓ( RMSNorm(h) )
+h ← h + MLP_ℓ( RMSNorm(h) )        for ℓ = 1 … 36</div>
+<p>So the vector is a shared notepad, called the <b>residual stream</b>. Every block reads the current notes and writes a correction. The "hidden state at layer ℓ" is simply a snapshot of the notepad after ℓ layers of edits.</p>
+<p>That snapshot is what you capture with a forward hook. Its shape is <code>(batch, seq_len, d_model)</code>: one 2048-number vector per token, per layer.</p>
+</div>
+<div class="panel"><h4>Why this matters for detection</h4>
+<ul>
+<li>Early layers mostly hold surface features: which token this is, and its position.</li>
+<li>Middle layers hold abstract features: entity, topic, "do I know this?", "is this supported?". Probes usually work best here (<a href="https://arxiv.org/abs/2304.13734">Azaria &amp; Mitchell</a>, <a href="https://arxiv.org/abs/2310.06824">Marks &amp; Tegmark</a>).</li>
+<li>Late layers specialise in choosing the exact next token, so abstract signals can fade.</li>
+</ul>
+<p>Hence the <b>layer sweep</b>: train one probe per layer and plot accuracy against depth. You'll do this in the probe demo in section 3.</p></div></div>
+
+<h3>1.3 Attention: the only way information moves between tokens</h3>
+<div class="two"><div>
+<p>Each position computes three vectors from its stream: a <b>query</b> (what am I looking for?), a <b>key</b> (what do I contain?) and a <b>value</b> (what do I pass on if picked?). The attention weight from position <i>t</i> to position <i>j</i> is:</p>
+<div class="eq">a[t, j] = softmax_j( q_t · k_j / √d_head ),   only for j ≤ t</div>
+<p>The constraint <code>j ≤ t</code> is the <b>causal mask</b>: a token can look back, never forward. The output for position <i>t</i> is the weighted sum of values, written back into the stream.</p>
+<p>Qwen2.5-3B has 16 query heads per layer, each with its own pattern. That gives 36 × 16 = 576 attention patterns. It uses grouped-query attention (2 shared key/value heads), but that only saves memory: you still get 16 weight maps per layer.</p>
+</div>
+<div class="panel"><h4>Why this matters for RAG</h4>
+<p>When the model writes "1889", attention is the <em>only</em> route by which the number in the retrieved document can reach that position. If, while generating, the heads stop looking at the document and attend mostly to the model's own previous words, the answer is drifting from its source.</p>
+<p>That is exactly what <a href="https://arxiv.org/abs/2407.07071">Lookback Lens</a> measures, and section 3.3 lets you watch it happen.</p>
+<p class="note">Further reading: <a href="https://arxiv.org/abs/1706.03762">Vaswani et al. 2017</a>, <a href="https://jalammar.github.io/illustrated-transformer/">The Illustrated Transformer</a>, <a href="https://poloclub.github.io/transformer-explainer/">Transformer Explainer</a> (interactive).</p></div></div>
+
+<h3>1.4 MLP layers: where facts are stored</h3>
+<p>After attention, each position passes independently through an MLP: project up from 2048 to 11008 dimensions (with a SwiGLU gate), then back down. <a href="https://arxiv.org/abs/2012.14913">Geva et al. (2021)</a> showed these layers behave like <b>key–value memories</b>: a pattern in the input switches on a "key" neuron, which writes a "value" direction that promotes certain tokens. <a href="https://arxiv.org/abs/2202.05262">Meng et al. (ROME, 2022)</a> located factual recall ("Eiffel Tower → Paris") largely in middle-layer MLPs at the subject's last token.</p>
+<p>In closed-book QA, a hallucination often means this lookup came back weak or wrong. In RAG, the risk is different: the lookup can be <em>too strong</em>, and the model's stored belief overrides the document in front of it.</p>
+
+<h3>1.5 From vector to word, and the logit lens</h3>
+<div class="two"><div>
+<p>At the top, the final stream vector is normalised and multiplied by the <b>unembedding</b> matrix <code>W_U</code> (d_model × vocab). That gives one score, a <b>logit</b>, per vocabulary token. Softmax turns the logits into probabilities, and the next token is sampled.</p>
+<p>The <b>logit lens</b> (<a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens">nostalgebraist 2020</a>) applies that same final step to an <em>intermediate</em> layer's state to ask "if the model had to answer now, what would it say?" You can watch the answer form layer by layer. The <a href="https://arxiv.org/abs/2303.08112">tuned lens</a> refines this with a small learned map per layer.</p>
+<p>Code step 3 runs this on your own prompts. It's the best first experiment for building intuition.</p>
+</div>
+<div class="panel demo"><h4>Logit lens on "The Eiffel Tower is located in the city of"</h4>
+<div id="lens"></div>
+<p class="note" style="margin-top:10px">Illustrative values showing the typical pattern. Run Code step 3 to get the real readout for Qwen2.5-3B.</p></div></div>
+
+<h3>1.6 The numbers you'll work with</h3>
+<div class="scroll"><table>
+<thead><tr><th>Model</th><th class="n">Layers</th><th class="n">d_model</th><th class="n">Heads (KV)</th><th class="n">fp16 weights</th><th>Fits a free T4 (16 GB)?</th></tr></thead>
+<tbody>
+<tr><td>Qwen2.5-1.5B-Instruct</td><td class="n">28</td><td class="n">1536</td><td class="n">12 (2)</td><td class="n">≈3.1 GB</td><td>Easily. Good for debugging</td></tr>
+<tr><td><b>Qwen2.5-3B-Instruct</b></td><td class="n">36</td><td class="n">2048</td><td class="n">16 (2)</td><td class="n">≈6.2 GB</td><td><b>Yes, with room for attention maps. Recommended main model</b></td></tr>
+<tr><td>Llama-3.2-3B-Instruct</td><td class="n">28</td><td class="n">3072</td><td class="n">24 (8)</td><td class="n">≈6.4 GB</td><td>Yes (gated on Hugging Face, needs an access token)</td></tr>
+<tr><td>Qwen2.5-7B-Instruct</td><td class="n">28</td><td class="n">3584</td><td class="n">28 (4)</td><td class="n">≈15 GB</td><td>Only in 4-bit (≈5.5 GB). Optional comparison</td></tr>
+<tr><td>Llama-3.1-8B-Instruct</td><td class="n">32</td><td class="n">4096</td><td class="n">32 (8)</td><td class="n">≈16 GB</td><td>Only in 4-bit</td></tr>
+</tbody></table></div>
+<p class="note" style="margin-top:8px">Figures are from the models' <code>config.json</code>. Always print <code>model.config</code> to confirm. With <code>output_hidden_states=True</code>, Hugging Face returns layers+1 tensors: index 0 is the embedding output, and index ℓ is the stream after layer ℓ.</p>
+
+<h3>1.7 Why a simple linear probe can read any of this</h3>
+<div class="two"><div>
+<p>The <b>linear representation hypothesis</b> (<a href="https://arxiv.org/abs/2311.03658">Park et al. 2023</a>) says that many concepts are stored as <em>directions</em> in the stream. "Is this statement true?" has been found as a roughly linear direction (<a href="https://arxiv.org/abs/2310.06824">Geometry of Truth</a>, <a href="https://arxiv.org/abs/2212.03827">Burns et al.</a>, <a href="https://arxiv.org/abs/2306.03341">ITI</a>).</p>
+<p>A logistic-regression probe is just a direction detector:</p>
+<div class="eq">risk = σ( w · h + b )      w ∈ ℝ²⁰⁴⁸ learned, h = hidden state</div>
+<p>It costs one dot product at inference, about a microsecond, which is why it can run in real time.</p>
+</div>
+<div class="warnbox"><h4 style="margin-top:0">Two cautions to put in your report</h4>
+<ul>
+<li><b>Correlation is not mechanism.</b> A probe that works shows the information is <em>linearly present</em>, not that the model <em>uses</em> it (<a href="https://arxiv.org/abs/2102.12452">Belinkov 2022</a>). Say "white-box signal", not "mechanistic explanation".</li>
+<li><b>Probes can learn shortcuts</b>, such as answer length, task type or phrasing. <a href="https://arxiv.org/abs/1909.03368">Hewitt &amp; Liang</a> recommend <em>control tasks</em>. You'll add a length-only and a task-only baseline (section 4).</li>
+<li>Many features share the same dimensions (<a href="https://transformer-circuits.pub/2022/toy_model/index.html">superposition</a>), so a single neuron rarely means one thing. Probe whole vectors, not single neurons.</li>
+</ul></div></div>
+</div></section>
+
+<!-- ============ 2 HALLUCINATION ============ -->
+<section class="band" id="hallucination"><div class="wrap">
+<h2>2 · Hallucinations: your project targets faithfulness to the document</h2>
+<p>"Hallucination" covers several different failures, and they leave different traces. Pin down which one you detect, because it decides your dataset, your features and your claims.</p>
+
+<h3>2.1 A working taxonomy</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Kind</th><th>Judged against</th><th>Example</th><th>Typical signal</th></tr></thead>
+<tbody>
+<tr><td><b>Factuality</b> (closed-book)</td><td>World knowledge</td><td>"Sydney is the capital of Australia."</td><td>Hidden-state truth or knowledge directions; uncertainty</td></tr>
+<tr><td><b>Faithfulness</b> (RAG, summaries)</td><td>The given context</td><td>Context says 1889, answer says 1887</td><td>Attention to context, hidden states, uncertainty</td></tr>
+<tr><td>→ Intrinsic, or "conflict"</td><td>Contradicts the context</td><td>Wrong date, wrong person, flipped negation</td><td>Often subtle: the model can be confident</td></tr>
+<tr><td>→ Extrinsic, or "baseless"</td><td>Not supported by the context</td><td>Adds a fact that isn't in the document (even a true one)</td><td>Model stops "looking back" at the document</td></tr>
+</tbody></table></div>
+<p class="note" style="margin-top:8px">Surveys: <a href="https://arxiv.org/abs/2202.03629">Ji et al. 2023</a> (taxonomy), <a href="https://arxiv.org/abs/2311.05232">Huang et al. 2023</a> (LLM-era survey of causes, detection and mitigation).</p>
+
+<h3>2.2 Why models hallucinate</h3>
+<ul>
+<li><b>The training objective rewards plausibility, not truth.</b> Next-token prediction learns what text <em>looks like</em>. <a href="https://arxiv.org/abs/2509.04664">Kalai et al. (2025)</a> argue that evaluations which reward a confident guess over "I don't know" push models to bluff.</li>
+<li><b>A misfiring "I know this" switch.</b> Anthropic's <a href="https://transformer-circuits.pub/2025/attribution-graphs/biology.html">"Biology of an LLM"</a> study describes a default "can't answer" pathway that gets suppressed when the model recognises a familiar entity. Hallucinations can occur when familiarity fires without the knowledge behind it. <a href="https://arxiv.org/abs/2411.14257">Ferrando et al. 2024</a> find similar "known/unknown entity" directions. These internal signals are what probes exploit.</li>
+<li><b>RAG-specific causes.</b> The model's stored knowledge overrides the context. Long contexts get skimmed, especially the middle (<a href="https://arxiv.org/abs/2307.03172">Lost in the Middle</a>). And when retrieval misses the answer, the model fills the gap instead of saying so.</li>
+</ul>
+
+<h3>2.3 Your dataset: RAGTruth</h3>
+<div class="two"><div>
+<p><a href="https://arxiv.org/abs/2401.00396">RAGTruth</a> (Niu et al., ACL 2024; <a href="https://github.com/ParticleMedia/RAGTruth">GitHub</a>) has nearly 18,000 responses written by six models (GPT-3.5, GPT-4, Llama-2 7B/13B/70B-chat, Mistral-7B) for three RAG tasks: <b>question answering</b>, <b>news summarisation</b> and <b>data-to-text</b> (writing from structured business data). Humans marked every hallucinated span with character offsets and one of four types:</p>
+<ul>
+<li><b>Evident conflict:</b> plainly contradicts the source.</li>
+<li><b>Subtle conflict:</b> changes the meaning slightly (for example a softened claim).</li>
+<li><b>Evident baseless info:</b> clearly not in the source.</li>
+<li><b>Subtle baseless info:</b> plausible inference that goes beyond the source.</li>
+</ul>
+<p>You'll convert the span labels into <b>sentence labels</b>: a sentence counts as hallucinated if it overlaps any annotated span. Sentence level is the right unit for a guardrail, since you show or hold whole sentences.</p>
+</div>
+<div class="panel"><h4>An annotated example, in RAGTruth's style</h4>
+<div class="ex">
+<p><b>Context.</b> The Eiffel Tower was completed in 1889 as the entrance arch for the World's Fair. The tower is 330 metres tall. Its design came from Maurice Koechlin and Émile Nouguier, two engineers at Gustave Eiffel's company.</p>
+<p><b>Question.</b> When was the Eiffel Tower completed, and who designed it?</p>
+<p><b>Response.</b> <mark class="good">The Eiffel Tower was completed in 1889.</mark> <mark class="good">It stands about 330 metres tall.</mark> <mark class="bad">Gustave Eiffel personally drew its original design.</mark> <span class="lbl">evident conflict</span> <mark class="bad">It remained the world's tallest structure until 1950.</mark> <span class="lbl">evident baseless</span></p>
+</div>
+<p class="note" style="margin-top:8px">Written for this guide in RAGTruth's format, not taken from the dataset. Sentence 4 is wrong in the real world too (the Chrysler Building overtook it in 1930), but it would count as baseless even if it were true, because the context doesn't support it.</p></div></div>
+<div class="proj"><p><b>In your project.</b> You detect <b>faithfulness</b> hallucinations in RAG answers, at sentence level. A closed-book truth probe is your warm-up exercise (Phase 1 of the plan), not the main result.</p></div>
+</div></section>
+
+<!-- ============ 3 SIGNALS ============ -->
+<section class="band" id="signals"><div class="wrap">
+<h2>3 · Three cheap signals, each blind where another can see</h2>
+<p>You'll extract three families of features from <b>one forward pass</b>, and compare and then fuse them. Each demo below runs in your browser on synthetic or illustrative numbers, so you can build intuition before you touch a GPU.</p>
+
+<h3>3.1 Signal A: output uncertainty from the logits</h3>
+<div class="two"><div>
+<p>The cheapest signal. You already have the probabilities, because the model computes them to pick each token. Two standard features per token:</p>
+<div class="eq">log-prob   ℓ_t = log p(token_t | everything before)
+entropy    H_t = − Σ_v p(v) · log p(v)</div>
+<p>Pool them over a sentence to get features: mean ℓ, min ℓ (the single least-confident token), mean H and max H. Low probability or high entropy means the model was unsure.</p>
+<p>The demo shows the catch. Pick <b>confidently wrong</b>: the model puts 99% on the wrong city and entropy is near zero. Uncertainty features cannot catch a confident hallucination, which is precisely the case internal-state probes target (<a href="https://arxiv.org/abs/2207.05221">Kadavath et al.</a> and <a href="https://arxiv.org/abs/2410.02707">Orgad et al.</a> both find hidden states carry more than output probabilities).</p>
+</div>
+<div class="panel demo"><h4>Next token after "The capital of Australia is"</h4>
+<div class="btns" role="group" aria-label="Presets">
+<button class="btn" data-p1="confident" aria-pressed="true">Confident</button><button class="btn" data-p1="torn" aria-pressed="false">Torn</button><button class="btn" data-p1="flat" aria-pressed="false">Flat</button><button class="btn" data-p1="wrong" aria-pressed="false">Confidently wrong</button>
+</div>
+<p class="note">Drag a logit to change how strongly the model prefers that token.</p>
+<div id="d1rows"></div>
+<div class="lrow" style="margin-top:10px"><label for="d1T">Temperature</label><input type="range" id="d1T" min="0.3" max="2" step="0.1" value="1"><span></span><output id="d1Tv">1.0</output></div>
+<div class="stats">
+<div class="stat"><b id="d1top"></b><span>top token</span></div>
+<div class="stat"><b id="d1H"></b><span>entropy H</span></div>
+<div class="stat"><b id="d1Hn"></b><span>of maximum entropy</span></div>
+<div class="stat"><b id="d1nll"></b><span>−log p(top)</span></div>
+</div>
+<p class="verdict" id="d1v" aria-live="polite"></p></div></div>
+
+<h3>3.2 Signal B: hidden-state probes</h3>
+<div class="two"><div>
+<p>Take the residual stream at layer ℓ, average it over the tokens of one sentence, and train a logistic regression to predict "hallucinated or not". That's it. The work is in the details:</p>
+<ul>
+<li><b>Which layer?</b> Sweep them all. In the demo, drag the layer slider and watch the two classes pull apart in the middle and partly merge again near the top. The small curve under the plot is your future "layer sensitivity" figure.</li>
+<li><b>Which token positions?</b> Sentence mean, sentence last token, or the tokens of the answer entity. <a href="https://arxiv.org/abs/2410.02707">Orgad et al.</a> show position matters a lot. Compare mean against last.</li>
+<li><b>Does it generalise?</b> Orgad et al. also found probes transfer poorly across tasks. RAGTruth's three tasks let you test this directly.</li>
+</ul>
+<p>Related probe designs worth knowing: <a href="https://arxiv.org/abs/2304.13734">SAPLMA</a> (the original truthfulness probe), <a href="https://arxiv.org/abs/2406.15927">Semantic Entropy Probes</a> (probe trained to predict an expensive sampling score), <a href="https://arxiv.org/abs/2509.03531">token-level entity probes</a> (streaming long-form), <a href="https://arxiv.org/abs/2601.14210">HALT</a> (probes the question before answering), <a href="https://arxiv.org/abs/2412.17056">HalluRAG</a> and <a href="https://arxiv.org/abs/2610.04642">Grounding Probes</a> (internal-state probes for RAG).</p>
+</div>
+<div class="panel demo"><h4>Train a probe: synthetic sentence vectors, viewed in 2-D</h4>
+<label for="d4L">Layer <b id="d4Lv"></b> of 36</label>
+<input type="range" id="d4L" min="0" max="36" step="1" value="10">
+<div class="fig" style="min-height:280px"><svg id="sc" aria-label="Scatter of grounded and hallucinated sentence vectors with the probe's decision line"></svg></div>
+<div class="legend"><span style="--c:var(--safe)">grounded (circles)</span><span style="--c:var(--red)">hallucinated (triangles)</span><span style="--c:var(--ink)">probe boundary at your threshold</span></div>
+<div class="fig" style="min-height:120px;margin-top:10px"><svg id="lc" aria-label="Probe AUROC at each layer"></svg></div>
+<p class="note">200 synthetic points (70 hallucinated), re-trained by gradient descent each time you move the slider. Real vectors have 2048 dimensions; picture this as the best 2-D view of them.</p>
+</div></div>
+
+<h3>3.3 Signal C: is the model still looking at the document?</h3>
+<div class="two"><div>
+<p><a href="https://arxiv.org/abs/2407.07071">Lookback Lens</a> (Chuang et al., EMNLP 2024; <a href="https://github.com/voidism/Lookback-Lens">code</a>) uses one number per head per token, the <b>lookback ratio</b>:</p>
+<div class="eq">A_ctx = mean attention on context tokens
+A_new = mean attention on tokens generated so far
+LR    = A_ctx / (A_ctx + A_new)</div>
+<p>Compute it for every layer and head (36 × 16 = 576 features for Qwen2.5-3B), average over a sentence's tokens, and train a logistic regression. The classifier learns <em>which</em> heads are the reliable "source checkers".</p>
+<p>In the heatmap, each row is a generated token and each column is a token it can attend to. Hatched cells are blocked by the causal mask. Switch to <b>drifting answer</b>: attention drains away from the document (blue columns) into the model's own words (red columns), and the ratio drops.</p>
+<p class="note">A related, heavier RAG method, <a href="https://arxiv.org/abs/2410.11414">ReDeEP</a>, separates "used the context" from "used stored knowledge" using attention and MLP contributions. Read it for ideas; it's out of scope to build.</p>
+</div>
+<div class="panel demo"><h4>One attention head while answering "when completed?"</h4>
+<div class="btns" role="group" aria-label="Scenario"><button class="btn" data-sc="grounded" aria-pressed="true">Grounded answer</button><button class="btn" data-sc="drift" aria-pressed="false">Drifting answer</button></div>
+<div class="scroll"><div class="hm" id="hm"></div></div>
+<div class="legend"><span style="--c:var(--safe)">document + question (context)</span><span style="--c:var(--red)">generated so far</span></div>
+<div class="stats"><div class="stat"><b id="hmR"></b><span>sentence lookback ratio</span></div><div class="stat"><b id="hmV"></b><span>reading</span></div></div>
+<p class="note">Attention weights are constructed for teaching. Real heads are noisier, which is why you learn weights over all 576 of them.</p></div></div>
+
+<h3>3.4 The wider method landscape, and what you skip</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Method</th><th>What it reads</th><th>Extra cost at answer time</th><th>Your project</th></tr></thead>
+<tbody>
+<tr><td>Token log-prob / entropy</td><td>Logits</td><td>≈0</td><td><span class="tag t-yes">Build: baseline</span></td></tr>
+<tr><td>Hidden-state probe (<a href="https://arxiv.org/abs/2304.13734">SAPLMA</a>, <a href="https://arxiv.org/abs/2410.02707">Orgad</a>)</td><td>Residual stream</td><td>≈0 (one dot product)</td><td><span class="tag t-yes">Build: core</span></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2407.07071">Lookback Lens</a></td><td>Attention maps</td><td>Small; needs eager attention</td><td><span class="tag t-yes">Build</span></td></tr>
+<tr><td>Fusion of A + B + C</td><td>All of the above</td><td>≈0</td><td><span class="tag t-yes">Build: your contribution</span></td></tr>
+<tr><td>P(True) prompting (<a href="https://arxiv.org/abs/2207.05221">Kadavath</a>)</td><td>Asks the model "is this true?"</td><td>One extra forward pass</td><td><span class="tag t-opt">Optional baseline</span></td></tr>
+<tr><td>Pre-generation probe (<a href="https://arxiv.org/abs/2601.14210">HALT</a>, <a href="https://arxiv.org/abs/2403.06448">MIND</a>)</td><td>Hidden states of the question</td><td>≈0, before any answer exists</td><td><span class="tag t-opt">Stretch</span></td></tr>
+<tr><td>Semantic Entropy Probes (<a href="https://arxiv.org/abs/2406.15927">Kossen</a>)</td><td>Hidden states, trained on sampling labels</td><td>≈0, but labels need many samples</td><td><span class="tag t-opt">Read</span></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2303.08896">SelfCheckGPT</a></td><td>Agreement across N re-generations</td><td>N× generation</td><td><span class="tag t-no">Skip</span></td></tr>
+<tr><td>Semantic entropy (<a href="https://www.nature.com/articles/s41586-024-07421-0">Farquhar, Nature 2024</a>)</td><td>N samples + meaning clustering</td><td>N× generation + NLI</td><td><span class="tag t-no">Skip</span></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2402.03744">INSIDE / EigenScore</a></td><td>Hidden states across N samples</td><td>N× generation</td><td><span class="tag t-no">Skip</span></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2410.11414">ReDeEP</a></td><td>Context vs. stored-knowledge contributions</td><td>Moderate; complex to build</td><td><span class="tag t-no">Skip, cite</span></td></tr>
+<tr><td>LLM-as-judge</td><td>A second large model</td><td>High: API cost and latency</td><td><span class="tag t-no">Skip</span> (the cost you're avoiding)</td></tr>
+</tbody></table></div>
+</div></section>
+
+<!-- ============ 4 EVALUATION ============ -->
+<section class="band" id="evaluation"><div class="wrap">
+<h2>4 · Evaluation: rank first, then pick a threshold</h2>
+<div class="two"><div>
+<p>A detector outputs a <b>risk score</b> per sentence. Treat "hallucinated" as the positive class. You evaluate in two stages.</p>
+<h4>Stage 1: does the score rank sentences well? (no threshold yet)</h4>
+<ul>
+<li><b>AUROC:</b> the probability that a random hallucinated sentence scores higher than a random grounded one. 0.5 is chance and 1.0 is perfect. It's your headline number.</li>
+<li><b>AUPRC</b> (average precision): better when positives are rare. Its chance level equals the positive rate (for example 0.25), so always state that baseline next to it.</li>
+</ul>
+<h4>Stage 2: choose an operating point (threshold <i>t</i>)</h4>
+<ul>
+<li><b>Recall:</b> the share of hallucinations caught. <b>Precision:</b> the share of flags that were real. <b>Flag rate:</b> how often users see a warning.</li>
+<li>Pick <i>t</i> on a <b>validation set</b>, never the test set. A common rule is "the highest threshold that still catches 80% of hallucinations". Code step 7 does this.</li>
+<li><b>Risk–coverage curve:</b> as you hold back more sentences (lower coverage), how much does the error rate of what remains drop? It's the best single picture of what the guardrail buys.</li>
+</ul>
+<h4>Controls that make results believable</h4>
+<ul>
+<li><b>Length-only baseline:</b> logistic regression on sentence length alone. If your probe barely beats it, the probe learned length.</li>
+<li><b>Task-only baseline:</b> hallucination rates differ by task, so a model that only knows the task already scores above 0.5.</li>
+<li><b>Grouped splits:</b> RAGTruth has six responses per source document. Split <b>by source</b>, or the probe memorises documents and your score is inflated.</li>
+<li><b>Latency:</b> time each feature with <code>torch.cuda.synchronize()</code> around <code>time.perf_counter()</code>, and report ms per answer and the overhead as a percentage of generation time.</li>
+</ul>
+</div>
+<div class="panel demo"><h4>Same probe: choose your threshold</h4>
+<label for="d4t">Flag a sentence when risk ≥ <b id="d4tv"></b></label>
+<input type="range" id="d4t" min="0.05" max="0.95" step="0.01" value="0.5">
+<div class="stats">
+<div class="stat"><b id="m_auc"></b><span>AUROC (this layer)</span></div>
+<div class="stat"><b id="m_rec"></b><span>recall: caught</span></div>
+<div class="stat"><b id="m_pre"></b><span>precision</span></div>
+<div class="stat"><b id="m_flag"></b><span>flag rate</span></div>
+</div>
+<div class="fig" style="min-height:250px"><svg id="roc" aria-label="ROC curve with the current operating point"></svg></div>
+<div class="scroll" style="margin-top:10px"><table class="cm" id="cm"></table></div>
+<p class="note" style="margin-top:8px">The layer slider in section 3.2 drives this panel too. Try a poor layer such as 2, then a good one such as 18, and watch the ROC curve bow towards the top-left corner.</p></div></div>
+</div></section>
+
+<!-- ============ 5 CODE ============ -->
+<section class="band" id="code"><div class="wrap">
+<h2>5 · Code walkthrough: eight steps from model to probe</h2>
+<p>Each snippet is short on purpose. Run steps 1–3 in a Kaggle notebook (GPU T4, Internet on) in your first week. Steps 4–7 become your feature-extraction notebook, and step 8 becomes the app's guardrail.</p>
+
+<div class="code"><div class="cap">Step 1 · Load the model for inspection</div><button class="btn">Copy</button><pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+MODEL = "Qwen/Qwen2.5-3B-Instruct"          # not gated: no token needed
+tok = AutoTokenizer.from_pretrained(MODEL)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL,
+    torch_dtype=torch.float16,               # T4 has no fast bf16
+    device_map="cuda",
+    attn_implementation="eager",             # required to get attention weights (step 6)
+)
+model.eval()
+c = model.config
+print(c.num_hidden_layers, c.hidden_size, c.num_attention_heads)   # 36 2048 16
+print(model.model.layers[0])                 # look inside one decoder block
+print(tok.tokenize("completed in 1889"))     # see the real token split</code></pre></div>
+
+<div class="code"><div class="cap">Step 2 · Capture the residual stream with forward hooks</div><button class="btn">Copy</button><pre><code>captured = {}
+
+def make_hook(idx):
+    def hook(module, inputs, output):
+        h = output[0] if isinstance(output, tuple) else output   # layer output = residual stream
+        captured[idx] = h.detach().float().cpu()                # (batch, seq, d_model)
+    return hook
+
+LAYERS = [4, 8, 12, 16, 18, 20, 24, 28, 32, 35]
+handles = [model.model.layers[i].register_forward_hook(make_hook(i)) for i in LAYERS]
+
+with torch.no_grad():
+    ids = tok("The Eiffel Tower is located in the city of", return_tensors="pt").to("cuda")
+    model(**ids)
+
+for h in handles:
+    h.remove()          # always remove hooks, or they keep firing on every later call
+print(captured[18].shape)   # torch.Size([1, n_tokens, 2048])</code></pre></div>
+
+<div class="code"><div class="cap">Step 3 · The logit lens: what each layer "would say"</div><button class="btn">Copy</button><pre><code>with torch.no_grad():
+    out = model(**ids, output_hidden_states=True)
+hs = out.hidden_states                   # 37 tensors: embeddings + 36 layers
+
+for L in range(0, len(hs), 3):
+    h_last = hs[L][:, -1]                # stream at the last position
+    logits = model.lm_head(model.model.norm(h_last))   # final norm + unembed
+    p = logits.float().softmax(-1)
+    top = p.topk(3)
+    words = [tok.decode(i) for i in top.indices[0]]
+    print(f"layer {L:2d}", list(zip(words, top.values[0].round(decimals=2).tolist())))</code></pre></div>
+
+<div class="code"><div class="cap">Step 4 · Teacher-force a RAGTruth response and label its sentences</div><button class="btn">Copy</button><pre><code>import re
+
+def sentence_spans(text):
+    """(start, end) character spans of sentences in the response."""
+    return [(m.start(), m.end()) for m in re.finditer(r"[^.!?]+[.!?]*", text) if m.group().strip()]
+
+def encode(prompt_text, response, labels):
+    msgs = [{"role": "user", "content": prompt_text}]
+    prompt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+    enc = tok(prompt + response, return_offsets_mapping=True, return_tensors="pt")
+    offsets = enc.pop("offset_mapping")[0].tolist()
+    base = len(prompt)                                   # response starts at this character
+    n_prompt = sum(1 for a, b in offsets if b &lt;= base)  # tokens fully inside the prompt
+    sents = []
+    for s, e in sentence_spans(response):
+        tok_idx = [i for i, (a, b) in enumerate(offsets)
+                   if i >= n_prompt and a &lt; base + e and b > base + s]
+        y = int(any(l["start"] &lt; e and s &lt; l["end"] for l in labels))   # overlaps a span?
+        sents.append({"tok_idx": tok_idx, "label": y, "text": response[s:e]})
+    return enc, n_prompt, sents
+
+# Sanity check on 20 examples by eye: print each sentence with its label.</code></pre></div>
+
+<div class="code"><div class="cap">Step 5 · Features A and B: uncertainty and pooled hidden states</div><button class="btn">Copy</button><pre><code>with torch.no_grad():
+    out = model(**enc.to("cuda"), output_hidden_states=True, output_attentions=True)
+
+logp = torch.log_softmax(out.logits[0].float(), -1)       # (seq, vocab)
+ids_ = enc["input_ids"][0]
+tok_lp = logp[:-1].gather(1, ids_[1:, None]).squeeze(1)   # position t-1 predicts token t
+tok_H = -(logp[:-1].exp() * logp[:-1]).sum(-1)
+
+def uncertainty_feats(idx):
+    j = torch.tensor(idx) - 1                             # shift: logits at t-1 score token t
+    lp, H = tok_lp[j], tok_H[j]
+    return [lp.mean().item(), lp.min().item(), H.mean().item(), H.max().item(), len(idx)]
+
+def hidden_feats(idx, layer):
+    return out.hidden_states[layer][0, idx].mean(0).float().cpu().numpy()   # (2048,)</code></pre></div>
+
+<div class="code"><div class="cap">Step 6 · Feature C: lookback ratios for every layer and head</div><button class="btn">Copy</button><pre><code>def lookback_feats(idx, n_prompt):
+    """Mean lookback ratio per (layer, head) over the sentence's tokens -> (layers*heads,)"""
+    feats = []
+    for A in out.attentions:                    # each: (1, heads, seq, seq)
+        A = A[0].float()
+        ratios = []
+        for t in idx:
+            ctx = A[:, t, :n_prompt].mean(-1)                       # whole prompt counts as context
+            new = A[:, t, n_prompt:t + 1].mean(-1)                  # generated tokens incl. itself
+            ratios.append(ctx / (ctx + new + 1e-8))
+        feats.append(torch.stack(ratios).mean(0))
+    return torch.cat(feats).cpu().numpy()      # 36*16 = 576 numbers
+
+# Memory: attention maps cost layers*heads*seq^2*2 bytes. At 2,000 tokens that is ~4.6 GB on a T4.
+# Truncate inputs to about 2,000 tokens and log how many examples you dropped.</code></pre></div>
+
+<div class="code"><div class="cap">Step 7 · Train probes, sweep layers, pick a threshold</div><button class="btn">Copy</button><pre><code>import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import roc_auc_score, average_precision_score, precision_recall_curve
+from sklearn.model_selection import GroupShuffleSplit
+
+def probe():
+    return make_pipeline(StandardScaler(),
+                         LogisticRegression(C=0.05, max_iter=3000, class_weight="balanced"))
+
+# X_hidden[L]: (n_sentences, 2048); y: labels; groups: source_id of each sentence
+tr, va = next(GroupShuffleSplit(test_size=0.2, random_state=0).split(y, y, groups))
+
+for L in LAYERS:
+    clf = probe().fit(X_hidden[L][tr], y[tr])
+    p = clf.predict_proba(X_hidden[L][va])[:, 1]
+    print(f"layer {L:2d}  AUROC {roc_auc_score(y[va], p):.3f}  AUPRC {average_precision_score(y[va], p):.3f}")
+
+# Fusion: concatenate the three families (best layer for B)
+X_fused = np.hstack([X_unc, X_hidden[BEST], X_lookback])
+clf = probe().fit(X_fused[tr], y[tr]); p_va = clf.predict_proba(X_fused[va])[:, 1]
+
+# Threshold: the highest t that still catches 80% of hallucinations on validation
+prec, rec, thr = precision_recall_curve(y[va], p_va)
+THRESH = thr[np.where(rec[:-1] >= 0.80)[0][-1]]</code></pre></div>
+
+<div class="code"><div class="cap">Step 8 · The guardrail: decide what the user sees</div><button class="btn">Copy</button><pre><code>def guard(sentences, risks, t=THRESH, mode="flag"):
+    if mode == "abstain" and max(risks) >= t:
+        return "I can't answer this reliably from the provided document."
+    shown = []
+    for s, r in zip(sentences, risks):
+        if r &lt; t:
+            shown.append(s)
+        elif mode == "flag":
+            shown.append(f"[unverified] {s}")
+        # mode == "remove": drop the sentence
+    return " ".join(shown)</code></pre></div>
+<p class="note">Tools that make step 2 easier once you're comfortable: <a href="https://github.com/TransformerLensOrg/TransformerLens">TransformerLens</a> (hooks on every intermediate) and <a href="https://nnsight.net/">nnsight</a>. Plain PyTorch hooks are enough for this project, and you'll understand them better by writing them yourself.</p>
+</div></section>
+
+<!-- ============ 6 SYSTEM ============ -->
+<section class="band" id="system"><div class="wrap">
+<h2>6 · The guardrail system: score each sentence, then show, flag or hold it</h2>
+<figure class="diagram scroll">
+<svg viewBox="0 0 1000 250" role="img" aria-label="Application pipeline. Top row: PDF upload, chunk and embed, retrieve top chunks, build prompt. Bottom row: Qwen2.5-3B with hooks, feature extraction, fused probe, guardrail, answer shown to the user.">
+<g style="color:var(--ink)" id="sys"></g>
+</svg>
+<figcaption>Version 1 generates the full answer, then runs one teacher-forced pass over prompt + answer to collect all three feature families. That pass costs about as much as reading the prompt, and is far cheaper than generating. Version 2, a stretch goal, scores each sentence as soon as it ends during streaming and releases it only once it passes. That is true interception.</figcaption>
+</figure>
+
+<div class="two" style="margin-top:30px"><div>
+<h3 style="margin-top:0">Design choices, decided</h3>
+<ul>
+<li><b>Retrieval:</b> <code>pypdf</code> for text, about 400-token chunks with overlap, <code>BAAI/bge-small-en-v1.5</code> embeddings, a FAISS flat index, top-4 chunks. All of it runs on CPU.</li>
+<li><b>Generator:</b> Qwen2.5-3B-Instruct, the same model your probes were trained on. A probe belongs to one model and does not transfer to another.</li>
+<li><b>Scoring unit:</b> the sentence, matching your RAGTruth labels.</li>
+<li><b>Fallbacks:</b> <i>flag</i> (show with a warning), <i>remove</i> (hide the sentence), <i>abstain</i> (refuse the whole answer). Re-prompting can hallucinate again, so leave it as future work.</li>
+<li><b>UI:</b> Gradio, launched from the Kaggle or Colab notebook with <code>share=True</code> for demos. Show coloured sentences, the risk score per sentence, and the retrieved chunks.</li>
+</ul>
+<div class="warnbox"><b>Know the distribution shift.</b> Your probe learns from RAGTruth responses written by <em>other</em> models and read by Qwen. In the app, Qwen reads its <em>own</em> answers. Phase 6 measures whether that gap matters, using about 200 hand-labelled answers from your own system.</div>
+</div>
+<div class="panel demo"><h4>Guardrail simulator</h4>
+<div class="btns" role="group" aria-label="Fallback mode"><button class="btn" data-m="flag" aria-pressed="true">Flag</button><button class="btn" data-m="remove" aria-pressed="false">Remove</button><button class="btn" data-m="abstain" aria-pressed="false">Abstain</button></div>
+<label for="g5t">Threshold <b id="g5tv"></b></label>
+<input type="range" id="g5t" min="0.05" max="0.95" step="0.01" value="0.5">
+<div id="g5s"></div>
+<h4>What the user sees</h4>
+<div class="out" id="g5o" aria-live="polite"></div>
+<p class="note" style="margin-top:8px">Risk scores are illustrative, for the Eiffel Tower example in section 2.3.</p></div></div>
+</div></section>
+
+<!-- ============ 7 PLAN ============ -->
+<section class="band" id="plan"><div class="wrap">
+<h2>7 · Project plan: learn for four weeks, then build in testable pieces</h2>
+<p>The plan assumes about 30 weeks across two semesters and roughly 30 free GPU-hours a week on Kaggle. Stretch or squeeze the phases to fit your calendar, but keep the order, because each phase ends with a check that tells you the next one is safe to start.</p>
+
+<div class="phase"><div class="wk">Wk 1–4<small>Foundations</small></div><div>
+<h3>Phase 0 · Learn the machinery</h3>
+<div class="cols">
+<div><h4>Week 1: transformers</h4><ul><li>Watch the <a href="https://www.3blue1brown.com/topics/neural-networks">3Blue1Brown</a> chapters on transformers and attention.</li><li>Code along with <a href="https://www.youtube.com/watch?v=kCc8FmEb1nY">Karpathy's "Let's build GPT"</a>.</li><li>Read <a href="https://jalammar.github.io/illustrated-transformer/">The Illustrated Transformer</a>.</li><li><b>Do:</b> Code step 1, and print one decoder block.</li></ul></div>
+<div><h4>Week 2: the residual stream</h4><ul><li>Read <a href="https://transformer-circuits.pub/2021/framework/index.html">A Mathematical Framework</a> (first half), <a href="https://www.neelnanda.io/mechanistic-interpretability/glossary">Neel Nanda's glossary</a> and the logit-lens post.</li><li><b>Do:</b> Code steps 2–3 on 20 factual prompts. Note at which layer answers appear.</li></ul></div>
+<div><h4>Week 3: hallucination and RAG</h4><ul><li>Read the <a href="https://arxiv.org/abs/2311.05232">Huang et al. survey</a> (sections 2–4), the <a href="https://arxiv.org/abs/2401.00396">RAGTruth paper</a> and <a href="https://arxiv.org/abs/2509.04664">Kalai et al.</a></li><li><b>Do:</b> load RAGTruth and count responses, hallucination rate per task and per source model, and prompt lengths in tokens.</li></ul></div>
+<div><h4>Week 4: probing</h4><ul><li>Read <a href="https://arxiv.org/abs/2102.12452">Belinkov</a>, <a href="https://arxiv.org/abs/2304.13734">SAPLMA</a>, <a href="https://arxiv.org/abs/2410.02707">Orgad</a> and <a href="https://arxiv.org/abs/2407.07071">Lookback Lens</a>.</li><li><b>Do:</b> write a one-page summary per paper: method, data, best layer, and limitations.</li></ul></div>
+</div>
+<div class="done"><b>Done when</b> you can explain, without notes, what a hidden state is, what a hook captures, and why splitting by source matters.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 5–7<small>Warm-up</small></div><div>
+<h3>Phase 1 · A truth probe on easy data</h3>
+<ul>
+<li>Use the true/false statements from the <a href="https://github.com/saprmarks/geometry-of-truth">Geometry of Truth repo</a> (for example "The city of Paris is in France." / "…is in Japan.").</li>
+<li>Take the hidden state at the last token for every layer, train logistic regression per layer, and plot AUROC against layer.</li>
+<li>Add the controls: shuffled labels should give about 0.5, and a length-only model should give about 0.5.</li>
+</ul>
+<div class="done"><b>Done when</b> mid layers reach a clearly high AUROC (published work finds this data nearly linearly separable) and shuffled labels collapse to chance. If everything sits near 0.5, you have a bug. That's exactly why you warm up on easy data.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 8–10<small>Data</small></div><div>
+<h3>Phase 2 · RAGTruth pipeline</h3>
+<ul>
+<li>Join responses to their source prompts, build chat-template inputs, truncate to about 2,000 tokens (log what you drop), and split sentences.</li>
+<li>Map character spans to token indices (Code step 4). Write <code>tests/test_alignment.py</code>: for 20 hand-picked examples, the decoded tokens of each hallucinated sentence must contain the annotated text.</li>
+<li>Keep RAGTruth's official train/test split. Inside train, make a validation split grouped by <code>source_id</code>.</li>
+</ul>
+<div class="done"><b>Done when</b> you have a table of sentences with <code>task, source_model, source_id, label, tok_idx</code>, the label rate per task is reported, and the tests pass.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 11–14<small>GPU work</small></div><div>
+<h3>Phase 3 · Feature extraction on Kaggle</h3>
+<ul>
+<li>One teacher-forced pass per response produces uncertainty features (5 numbers), pooled hidden states at about 10 layers (2048 each), and lookback features (576).</li>
+<li>Write shards of about 500 responses to <code>/kaggle/working/feats_XXX.npz</code>, and skip shards that already exist so a crashed 12-hour session can resume.</li>
+<li>Run long jobs with <i>Save Version → Save &amp; Run All</i> so they keep going after you close the tab. Publish the outputs as a private Kaggle Dataset and attach it to later notebooks.</li>
+<li>Rough budget: about 1–3 GPU-hours for the full set at 3B. Run 50 examples first and time them.</li>
+</ul>
+<div class="done"><b>Done when</b> features exist for train and test with no NaNs (fp16 overflow shows up as NaN; cast to float before softmax), and the shapes match your sentence table.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 15–18<small>Results</small></div><div>
+<h3>Phase 4 · Experiments (CPU, scikit-learn)</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>ID</th><th>Question</th><th>Output</th></tr></thead>
+<tbody>
+<tr><td>E1</td><td>How good are logit-only signals?</td><td>AUROC / AUPRC table; length-only and task-only controls</td></tr>
+<tr><td>E2</td><td>Which layer carries the most signal?</td><td>Layer-sweep curve (mean vs. last-token pooling)</td></tr>
+<tr><td>E3</td><td>Does "looking back" detect unfaithfulness?</td><td>Lookback AUROC; top-10 heads by weight</td></tr>
+<tr><td>E4</td><td>Do the signals complement each other?</td><td>Fusion vs. each family alone, plus ablations</td></tr>
+<tr><td>E5</td><td>Does it generalise across tasks?</td><td>3×3 train-task → test-task AUROC grid</td></tr>
+<tr><td>E6</td><td>What does each signal cost?</td><td>ms per answer and % overhead on a T4</td></tr>
+<tr><td>E7 (optional)</td><td>Does 4-bit quantisation break probes?</td><td>AUROC fp16 vs. 4-bit for the same model</td></tr>
+</tbody></table></div>
+<div class="done"><b>Done when</b> every experiment has a figure or table and a two-sentence takeaway. This is your mid-project presentation.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 19–23<small>Product</small></div><div>
+<h3>Phase 5 · The application</h3>
+<ul>
+<li>Build the retrieval module: PDF → chunks → embeddings → FAISS. Test it on 3 documents of your own.</li>
+<li>Generation plus a post-hoc scoring pass that reuses the extraction code from Phase 3. Don't fork it.</li>
+<li>Wire in the guardrail modes and the threshold from the validation set. Build the Gradio UI with coloured sentences, risk scores and sources.</li>
+<li>Stretch goals: sentence-by-sentence streaming release; a pre-generation probe that abstains before writing anything.</li>
+</ul>
+<div class="done"><b>Done when</b> a classmate can upload a PDF, ask 5 questions and understand every warning without your help.</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 24–26<small>Validation</small></div><div>
+<h3>Phase 6 · Evaluate the real system</h3>
+<ul>
+<li>Write about 200 questions over 10–15 documents, including some the documents <em>cannot</em> answer. Generate answers with your app.</li>
+<li>Hand-label each sentence as supported or not. Have a teammate label 50 of them too, and report agreement (Cohen's κ).</li>
+<li>Report detector AUROC on your own model's answers (the distribution-shift check), and the accuracy of shown sentences with and without the guardrail.</li>
+</ul>
+<div class="done"><b>Done when</b> you can state the result in one sentence: "With the guardrail, X% of unsupported sentences were caught, at a cost of Y% of correct sentences flagged and Z ms per answer."</div>
+</div></div>
+
+<div class="phase"><div class="wk">Wk 27–30<small>Delivery</small></div><div>
+<h3>Phase 7 · Report, demo and code</h3>
+<ul>
+<li>Report structure: background (sections 1–2 of this guide, in your words), method, experiments E1–E7, system, evaluation, limitations (one model family, English only, distribution shift).</li>
+<li>Record a 3-minute demo video as a backup for live-demo failures, and write a README that reproduces the main table.</li>
+</ul></div></div>
+
+<h3>Repository layout</h3>
+<div class="code"><button class="btn">Copy</button><pre><code>hallucination-detection-via-hidden-states/
+├── configs/qwen2.5-3b.yaml          # model name, layers, max_len, paths
+├── src/hds/
+│   ├── data/ragtruth.py             # loading, prompts, sentence labels (step 4)
+│   ├── features/hooks.py            # hidden states (steps 2, 5)
+│   ├── features/uncertainty.py      # log-prob, entropy (step 5)
+│   ├── features/lookback.py         # lookback ratios (step 6)
+│   ├── probes/train.py, eval.py     # sweeps, fusion, thresholds (step 7)
+│   ├── guard/guardrail.py           # step 8
+│   └── app/retrieval.py, ui.py      # Phase 5
+├── notebooks/
+│   ├── 01_logit_lens.ipynb
+│   ├── 02_truth_probe_warmup.ipynb
+│   ├── 03_ragtruth_explore.ipynb
+│   ├── 04_extract_features_kaggle.ipynb
+│   └── 05_experiments.ipynb
+├── tests/test_alignment.py
+└── results/                         # figures and tables committed here</code></pre></div>
+
+<h3>Pitfalls that cost students weeks</h3>
+<div class="cols">
+<ul>
+<li><b>Leakage:</b> responses from the same source document split across train and test.</li>
+<li><b>Off-by-one logits:</b> logits at position <i>t−1</i> score token <i>t</i>.</li>
+<li><b>Chat-template mismatch:</b> features extracted with one prompt format, then the app uses another.</li>
+<li><b>Hooks never removed:</b> they keep firing, and memory grows until the session crashes.</li>
+</ul>
+<ul>
+<li><b>Saving full activations:</b> 36 layers × 2048 × every token fills Kaggle's 20 GB disk. Pool first, then save.</li>
+<li><b>Reporting only accuracy:</b> with 25% positives, "always grounded" scores 75%. Use AUROC and AUPRC.</li>
+<li><b>Tuning on test:</b> pick layers, C and thresholds on validation only.</li>
+<li><b>Idle notebooks:</b> Kaggle counts wall-clock time, not GPU use. Shut sessions down.</li>
+</ul></div>
+</div></section>
+
+<!-- ============ 8 READING ============ -->
+<section class="band" id="reading"><div class="wrap">
+<h2>8 · Reading list, in the order to read it</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Paper / resource</th><th>Why you read it</th><th>Phase</th></tr></thead>
+<tbody>
+<tr><td colspan="3" style="background:var(--panel)"><b>Foundations</b></td></tr>
+<tr><td><a href="https://arxiv.org/abs/1706.03762">Vaswani et al. 2017, Attention Is All You Need</a></td><td>The architecture itself</td><td>0</td></tr>
+<tr><td><a href="https://transformer-circuits.pub/2021/framework/index.html">Elhage et al. 2021, A Mathematical Framework for Transformer Circuits</a></td><td>Residual-stream view used throughout this guide</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2012.14913">Geva et al. 2021, FFN layers are key-value memories</a></td><td>What MLPs store</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2202.05262">Meng et al. 2022, Locating and Editing Factual Associations (ROME)</a></td><td>Where facts live; causal tracing</td><td>0</td></tr>
+<tr><td><a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens">nostalgebraist 2020, The Logit Lens</a> · <a href="https://arxiv.org/abs/2303.08112">Belrose et al. 2023, Tuned Lens</a></td><td>Reading intermediate layers</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2311.03658">Park et al. 2023, The Linear Representation Hypothesis</a> · <a href="https://transformer-circuits.pub/2022/toy_model/index.html">Toy Models of Superposition</a></td><td>Why linear probes can work, and their limits</td><td>0</td></tr>
+<tr><td colspan="3" style="background:var(--panel)"><b>Probing methodology</b></td></tr>
+<tr><td><a href="https://arxiv.org/abs/1610.01644">Alain &amp; Bengio 2016, Linear classifier probes</a></td><td>The original probe idea</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/1909.03368">Hewitt &amp; Liang 2019, Control Tasks</a> · <a href="https://arxiv.org/abs/2102.12452">Belinkov 2022, Probing Classifiers survey</a></td><td>How to probe honestly; controls</td><td>0, 4</td></tr>
+<tr><td colspan="3" style="background:var(--panel)"><b>Hallucination: background</b></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2311.05232">Huang et al. 2023, Survey on Hallucination in LLMs</a> · <a href="https://arxiv.org/abs/2202.03629">Ji et al. 2023</a></td><td>Taxonomy, causes, detection landscape</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2509.04664">Kalai et al. 2025, Why Language Models Hallucinate</a></td><td>Why bluffing is incentivised</td><td>0</td></tr>
+<tr><td><a href="https://transformer-circuits.pub/2025/attribution-graphs/biology.html">Anthropic 2025, On the Biology of a Large Language Model</a> · <a href="https://arxiv.org/abs/2411.14257">Ferrando et al. 2024, Do I Know This Entity?</a></td><td>Internal "known / unknown" mechanisms</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2005.11401">Lewis et al. 2020, RAG</a> · <a href="https://arxiv.org/abs/2307.03172">Liu et al. 2023, Lost in the Middle</a></td><td>How RAG works and where it fails</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2401.00396">Niu et al. 2024, RAGTruth</a></td><td>Your dataset: read every section</td><td>0, 2</td></tr>
+<tr><td colspan="3" style="background:var(--panel)"><b>Detection from internals (your closest related work)</b></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2304.13734">Azaria &amp; Mitchell 2023, The Internal State of an LLM Knows When It's Lying</a></td><td>First truthfulness probe (SAPLMA)</td><td>0</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2310.06824">Marks &amp; Tegmark 2023, Geometry of Truth</a> · <a href="https://arxiv.org/abs/2212.03827">Burns et al. 2022, CCS</a> · <a href="https://arxiv.org/abs/2306.03341">Li et al. 2023, ITI</a></td><td>Truth as a direction; warm-up data</td><td>1</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2207.05221">Kadavath et al. 2022, Language Models (Mostly) Know What They Know</a></td><td>P(True) baseline; self-knowledge</td><td>4</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2410.02707">Orgad et al. 2024, LLMs Know More Than They Show</a></td><td>Token position matters; probes generalise poorly</td><td>4</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2407.07071">Chuang et al. 2024, Lookback Lens</a></td><td>Your attention feature, designed for context hallucination</td><td>3, 4</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2406.15927">Kossen et al. 2024, Semantic Entropy Probes</a></td><td>Cheap probes that approximate expensive uncertainty</td><td>4</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2403.06448">Su et al. 2024, MIND</a> · <a href="https://arxiv.org/abs/2601.14210">HALT 2026</a></td><td>Real-time and pre-generation detection</td><td>5</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2509.03531">Obeso et al. 2025, Real-Time Detection of Hallucinated Entities</a></td><td>Token-level streaming probes</td><td>5</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2410.11414">Sun et al. 2025, ReDeEP</a> · <a href="https://arxiv.org/abs/2412.17056">HalluRAG</a> · <a href="https://arxiv.org/abs/2610.04642">Grounding Probes</a></td><td>RAG-specific internal-state detectors to compare against</td><td>4</td></tr>
+<tr><td colspan="3" style="background:var(--panel)"><b>Sampling-based (cite as expensive alternatives)</b></td></tr>
+<tr><td><a href="https://arxiv.org/abs/2303.08896">Manakul et al. 2023, SelfCheckGPT</a> · <a href="https://www.nature.com/articles/s41586-024-07421-0">Farquhar et al. 2024, Semantic Entropy</a> · <a href="https://arxiv.org/abs/2402.03744">Chen et al. 2024, INSIDE</a></td><td>Why you <em>don't</em> sample: cost comparison</td><td>4</td></tr>
+<tr><td colspan="3" style="background:var(--panel)"><b>Courses and tools</b></td></tr>
+<tr><td><a href="https://huggingface.co/learn/llm-course">Hugging Face LLM Course</a> · <a href="https://www.arena.education/">ARENA</a> (transformer interpretability chapter) · <a href="https://github.com/TransformerLensOrg/TransformerLens">TransformerLens</a> · <a href="https://nnsight.net/">nnsight</a> · <a href="https://poloclub.github.io/transformer-explainer/">Transformer Explainer</a></td><td>Hands-on practice</td><td>0–1</td></tr>
+</tbody></table></div>
+<p class="note" style="margin-top:10px">The arXiv ids were checked against memory and recent searches. If a link fails, search the title. 2026 preprints (HALT, Grounding Probes) are not yet peer reviewed, so cite them as preprints.</p>
+
+<details><summary>Glossary</summary>
+<dl class="gl">
+<dt>Residual stream</dt><dd>The per-token vector that every layer reads from and adds to. "Hidden state at layer ℓ" means its value after layer ℓ.</dd>
+<dt>Forward hook</dt><dd>A PyTorch callback attached to a module, which runs on every forward pass and can copy that module's output.</dd>
+<dt>Teacher forcing</dt><dd>Feeding a known response through the model in one pass, instead of generating it, to read the model's internals on that text.</dd>
+<dt>Probe</dt><dd>A small classifier, here logistic regression, trained on frozen hidden states.</dd>
+<dt>Logit</dt><dd>Unnormalised score per vocabulary token. Softmax turns logits into probabilities.</dd>
+<dt>Causal mask</dt><dd>Stops a token attending to later tokens.</dd>
+<dt>Lookback ratio</dt><dd>The share of a head's attention that goes to the context rather than to generated tokens, normalised per token.</dd>
+<dt>AUROC / AUPRC</dt><dd>Threshold-free measures of ranking quality. AUPRC is more informative when positives are rare.</dd>
+<dt>Faithfulness</dt><dd>Agreement of the output with the provided context, as opposed to agreement with world facts.</dd>
+<dt>GQA</dt><dd>Grouped-query attention: several query heads share one key/value head to save memory.</dd>
+</dl></details>
+</div></section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const $$=s=>[...document.querySelectorAll(s)];
+const sig=x=>1/(1+Math.exp(-x));
+const pct=x=>(x*100).toFixed(0)+'%';
+const NS='http://www.w3.org/2000/svg';
+
+/* hero layers */
+const lx=[200,268,"gap",396,464,"gap",660,728,800];
+const lab=["L1","L2","","L17","L18","","L35","L36",""];
+let hl='';
+[[200,'L1'],[262,'L2'],[386,'L17'],[454,'L18'],[652,'L35'],[720,'L36']].forEach(([x,l])=>{
+ const hot=l==='L18';
+ hl+=`<text x="${x+26}" y="40" text-anchor="middle" class="d-mute" ${hot?'style="fill:var(--red);font-weight:600"':''}>${l}</text>`+
+ `<rect class="d-box" x="${x}" y="50" width="52" height="44" rx="6"/><text x="${x+26}" y="77" text-anchor="middle" class="d-txt" font-size="13.5">Attn</text>`+
+ `<line x1="${x+14}" y1="94" x2="${x+14}" y2="150" class="d-ink" stroke-width="1.2"/><line x1="${x+38}" y1="150" x2="${x+38}" y2="96" class="d-ink" stroke-width="1.2" marker-end="url(#ah)"/>`+
+ `<rect class="d-box" x="${x}" y="236" width="52" height="44" rx="6"/><text x="${x+26}" y="263" text-anchor="middle" class="d-txt" font-size="13.5">MLP</text>`+
+ `<line x1="${x+14}" y1="180" x2="${x+14}" y2="236" class="d-ink" stroke-width="1.2"/><line x1="${x+38}" y1="236" x2="${x+38}" y2="182" class="d-ink" stroke-width="1.2" marker-end="url(#ah)"/>`;});
+hl+=`<text x="345" y="77" text-anchor="middle" class="d-txt" font-size="22">⋯</text><text x="345" y="263" text-anchor="middle" class="d-txt" font-size="22">⋯</text>`;
+hl+=`<text x="597" y="77" text-anchor="middle" class="d-txt" font-size="22">⋯</text><text x="597" y="263" text-anchor="middle" class="d-txt" font-size="22">⋯</text>`;
+hl+=`<text x="790" y="74" class="d-mute">read, then add back (+)</text>`;
+$('#layers').innerHTML=hl;
+
+/* system diagram */
+const top=[['PDF upload','pypdf → text'],['Chunk + embed','bge-small, ~400 tok'],['Retrieve top-4','FAISS index'],['Build prompt','chat template']];
+const bot=[['Qwen2.5-3B','+ forward hooks'],['Features','logits · hidden · lookback'],['Fused probe','risk per sentence'],['Guardrail','flag / remove / abstain'],['User','coloured answer']];
+let sy='';const bw=205,gap=43;
+top.forEach((b,i)=>{const x=10+i*(bw+gap);sy+=`<rect class="d-box" x="${x}" y="14" width="${bw}" height="64" rx="8"/><text class="d-txt" x="${x+bw/2}" y="42" text-anchor="middle" font-weight="600">${b[0]}</text><text class="d-mute" x="${x+bw/2}" y="62" text-anchor="middle">${b[1]}</text>`;if(i<3)sy+=`<line class="d-ink" x1="${x+bw+2}" y1="46" x2="${x+bw+gap-4}" y2="46" stroke-width="1.5" marker-end="url(#ah2)"/>`;});
+const bw2=170,gap2=37;
+bot.forEach((b,i)=>{const x=10+i*(bw2+gap2);const red=i===3;sy+=`<rect class="${red?'d-redbox':'d-box'}" x="${x}" y="160" width="${bw2}" height="64" rx="8"/><text class="d-txt" x="${x+bw2/2}" y="188" text-anchor="middle" font-weight="600" ${red?'style="fill:var(--red)"':''}>${b[0]}</text><text class="d-mute" x="${x+bw2/2}" y="208" text-anchor="middle">${b[1]}</text>`;if(i<4)sy+=`<line class="d-ink" x1="${x+bw2+2}" y1="192" x2="${x+bw2+gap2-4}" y2="192" stroke-width="1.5" marker-end="url(#ah2)"/>`;});
+sy+=`<path class="d-ink" d="M ${10+3*(bw+gap)+bw/2} 80 L ${10+3*(bw+gap)+bw/2} 118 L 95 118 L 95 156" stroke-width="1.5" marker-end="url(#ah2)"/><text class="d-mute" x="420" y="112">document chunks + question</text>`;
+$('#sys').innerHTML=`<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>`+sy;
+
+/* copy buttons */
+$$('.code').forEach(b=>{const btn=b.querySelector('button'),pre=b.querySelector('pre');btn.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(pre.innerText);btn.textContent='Copied'}catch(e){btn.textContent='Select the text to copy'}setTimeout(()=>{btn.textContent='Copy'},1800)})});
+
+/* logit lens (illustrative) */
+const LENS=[[0,'" of"',.03],[6,'" the"',.05],[12,'" Europe"',.06],[18,'" France"',.12],[22,'" Paris"',.27],[27,'" Paris"',.58],[32,'" Paris"',.81],[36,'" Paris"',.92]];
+$('#lens').innerHTML=LENS.map(([L,t,p])=>`<div class="lens"><span class="meta">layer ${L}</span><b>${t}</b><div class="bar"><i style="width:${p*100}%"></i></div><span style="text-align:right">${pct(p)}</span></div>`).join('');
+
+/* D1 softmax */
+const T1=['Canberra','Sydney','Melbourne','Perth','Paris'];
+const P1={confident:[9,4,3,1,0],torn:[6,5.8,4,1,0],flat:[2,2.1,1.9,1.8,1.6],wrong:[3,9,4,1,0]};
+let z1=P1.confident.slice(),temp=1;
+$('#d1rows').innerHTML=T1.map((t,i)=>`<div class="lrow"><label for="lg${i}">${t}</label><input type="range" id="lg${i}" min="-2" max="10" step="0.1" value="${z1[i]}"><div class="bar"><i id="b1${i}"></i></div><output id="o1${i}"></output></div>`).join('');
+function d1(){
+ const m=Math.max(...z1),e=z1.map(v=>Math.exp((v-m)/temp)),s=e.reduce((a,b)=>a+b,0),p=e.map(v=>v/s);
+ const H=-p.reduce((a,q)=>a+(q>1e-12?q*Math.log(q):0),0),pm=Math.max(...p),top=p.indexOf(pm);
+ p.forEach((q,i)=>{$('#b1'+i).style.width=(q*100)+'%';$('#o1'+i).textContent=(q*100).toFixed(1)+'%';$('#lg'+i).value=z1[i]});
+ $('#d1top').textContent=T1[top]+' '+pct(pm);
+ $('#d1H').textContent=H.toFixed(2)+' nats';
+ $('#d1Hn').textContent=pct(H/Math.log(5));
+ $('#d1nll').textContent=(-Math.log(pm)).toFixed(2);
+ let v;
+ if(top!==0&&pm>.7)v='Confident and wrong. Entropy is low, so an uncertainty-only detector lets this through. Hidden-state probes are meant to catch this case.';
+ else if(pm>.7)v='Confident and right. High probability and low entropy: logit signals correctly say "safe".';
+ else if(H/Math.log(5)>.85)v='Nearly flat. The model is guessing, and any uncertainty signal flags this easily.';
+ else v='Torn between candidates. Moderate entropy gives a useful but noisy warning.';
+ $('#d1v').textContent=v;}
+T1.forEach((_,i)=>$('#lg'+i).addEventListener('input',e=>{z1[i]=+e.target.value;$$('[data-p1]').forEach(x=>x.setAttribute('aria-pressed','false'));d1()}));
+$('#d1T').addEventListener('input',e=>{temp=+e.target.value;$('#d1Tv').textContent=temp.toFixed(1);d1()});
+$$('[data-p1]').forEach(b=>b.addEventListener('click',()=>{z1=P1[b.dataset.p1].slice();$$('[data-p1]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));d1()}));
+d1();
+
+/* D3 lookback heatmap */
+const CTX=['Eiffel','Tower','completed','1889',',','330','metres','tall','Q:','when','completed','?'];
+const NDOC=8;
+const SC={grounded:{gen:['It','was','completed','in','1889','.'],rel:[[0,1],[2],[2,10],[3],[3],[3,7]],doc:.3,q:.3,boost:2.6,nb:.2},
+ drift:{gen:['It','was','finished','in','1887','.'],rel:[[],[],[],[],[],[]],doc:0,q:.8,boost:0,nb:1.4}};
+let scen='grounded';
+function row(g){const s=SC[scen],sc=CTX.map((_,j)=>(j<NDOC?s.doc:s.q)+(s.rel[g].includes(j)?s.boost:0));for(let k=0;k<=g;k++)sc.push(s.nb);const m=Math.max(...sc),e=sc.map(v=>Math.exp(v-m)),t=e.reduce((a,b)=>a+b,0);return e.map(v=>v/t)}
+function d3(){
+ const s=SC[scen],nc=CTX.length,ng=s.gen.length,cols=nc+ng;
+ const hm=$('#hm');hm.style.gridTemplateColumns=`72px repeat(${cols},30px) 130px`;
+ let h='<div class="lab"></div>'+CTX.map(t=>`<div class="col c">${t}</div>`).join('')+s.gen.map(t=>`<div class="col g">${t}</div>`).join('')+'<div class="col" style="writing-mode:horizontal-tb;transform:none;align-items:flex-end;font-weight:600">lookback ratio</div>';
+ let sum=0;
+ for(let g=0;g<ng;g++){const w=row(g);const cm=w.slice(0,nc).reduce((a,b)=>a+b,0)/nc,nm=w.slice(nc).reduce((a,b)=>a+b,0)/(g+1),r=cm/(cm+nm);sum+=r;
+  h+=`<div class="lab">${s.gen[g]}</div>`;
+  for(let j=0;j<cols;j++){if(j>=nc+g+1){h+='<div class="mask"></div>';continue}const v=w[j],col=j<nc?'var(--safe)':'var(--red)';h+=`<div title="${(v*100).toFixed(1)}%" style="background:color-mix(in srgb,${col} ${Math.min(100,Math.round(v*260))}%,transparent)"></div>`}
+  h+=`<div class="ratio"><i style="width:${Math.round(r*80)}px"></i>${r.toFixed(2)}</div>`;}
+ hm.innerHTML=h;const R=sum/ng;
+ $('#hmR').textContent=R.toFixed(2);
+ $('#hmV').textContent=R>.5?'looking back':'drifting';
+ $('#hmV').style.color=R>.5?'var(--safe)':'var(--red)';}
+$$('[data-sc]').forEach(b=>b.addEventListener('click',()=>{scen=b.dataset.sc;$$('[data-sc]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));d3()}));
+d3();
+
+/* D4 probe playground */
+let sd=11;const rr=()=>{sd=sd*16807%2147483647;return (sd-1)/2147483646};
+const gs=()=>{let u=rr()||1e-9,v=rr();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+const N=200,NH=70,th=.55,ux=Math.cos(th),uy=Math.sin(th);
+const base=Array.from({length:N},(_,i)=>({y:i<NH?1:0,a:gs(),b:gs()}));
+const sepAt=L=>.25+1.3*(1-Math.exp(-L/6))+1.1*Math.exp(-(((L-18)/7)**2));
+const dataAt=L=>{const d=sepAt(L);return base.map(p=>{const m=(p.y?1:-1)*d/2;return {x:m*ux+p.a*.95,z:m*uy+p.b*.95,y:p.y}})};
+function fit(D){let w0=0,w1=0,b=0;const n=D.length;for(let it=0;it<300;it++){let g0=0,g1=0,gb=0;for(const p of D){const e=sig(w0*p.x+w1*p.z+b)-p.y;g0+=e*p.x;g1+=e*p.z;gb+=e}w0-=.4*(g0/n+.005*w0);w1-=.4*(g1/n+.005*w1);b-=.4*gb/n}return {w0,w1,b}}
+function aucOf(sc,ys){let c=0,np=0,nn=0;for(let i=0;i<sc.length;i++){if(!ys[i])continue;np++;for(let j=0;j<sc.length;j++){if(ys[j])continue;c+=sc[i]>sc[j]?1:sc[i]===sc[j]?.5:0}}nn=sc.length-np;return c/(np*nn)}
+const AUCS=Array.from({length:37},(_,L)=>{const D=dataAt(L),m=fit(D);return aucOf(D.map(p=>sig(m.w0*p.x+m.w1*p.z+m.b)),D.map(p=>p.y))});
+let LAY=10,TH=.5,cur=null;
+function compute(){const D=dataAt(LAY),m=fit(D),sc=D.map(p=>sig(m.w0*p.x+m.w1*p.z+m.b));cur={D,m,sc,auc:AUCS[LAY]}}
+function metrics(){let tp=0,fp=0,fn=0,tn=0;cur.sc.forEach((s,i)=>{const f=s>=TH,y=cur.D[i].y;if(f&&y)tp++;else if(f)fp++;else if(y)fn++;else tn++});return {tp,fp,fn,tn}}
+const R=4.2;
+function drawSc(){const s=$('#sc'),W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;const pad=14,sz=Math.min(W,H)-2*pad,ox=(W-sz)/2,oy=pad;
+ const X=v=>ox+(v+R)/(2*R)*sz,Y=v=>oy+(R-v)/(2*R)*sz;
+ let h=`<rect x="${ox}" y="${oy}" width="${sz}" height="${sz}" fill="none" class="ax"/>`;
+ cur.D.forEach(p=>{const x=X(p.x),y=Y(p.z);if(x<ox||x>ox+sz||y<oy||y>oy+sz)return;h+=p.y?`<path class="ph" d="M${x},${y-5} L${x+4.5},${y+3.5} L${x-4.5},${y+3.5}Z"/>`:`<circle class="pg" cx="${x}" cy="${y}" r="3.6"/>`});
+ const {w0,w1,b}=cur.m,lt=Math.log(TH/(1-TH));let p1,p2;
+ if(Math.abs(w1)>=Math.abs(w0)&&Math.abs(w1)>1e-6){p1=[-R,(lt-b+w0*R)/w1];p2=[R,(lt-b-w0*R)/w1]}else if(Math.abs(w0)>1e-6){p1=[(lt-b+w1*R)/w0,-R];p2=[(lt-b-w1*R)/w0,R]}
+ if(p1)h+=`<clipPath id="cp"><rect x="${ox}" y="${oy}" width="${sz}" height="${sz}"/></clipPath><line clip-path="url(#cp)" x1="${X(p1[0])}" y1="${Y(p1[1])}" x2="${X(p2[0])}" y2="${Y(p2[1])}" class="ln" style="stroke-width:2.5"/>`;
+ s.innerHTML=h}
+function drawLc(){const s=$('#lc'),W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;const l=40,r=12,t=22,b=24,X=L=>l+L/36*(W-l-r),Y=a=>t+(1-(a-.5)/.5)*(H-t-b);
+ let h=`<line class="ax" x1="${l}" y1="${Y(.5)}" x2="${W-r}" y2="${Y(.5)}"/><line class="ax" x1="${l}" y1="${Y(1)}" x2="${W-r}" y2="${Y(1)}"/><text class="axt" x="${l-6}" y="${Y(1)+4}" text-anchor="end">1.0</text><text class="axt" x="${l-6}" y="${Y(.5)+4}" text-anchor="end">0.5</text>`;
+ h+=`<polyline class="ln" points="${AUCS.map((a,L)=>X(L)+','+Y(a)).join(' ')}"/>`;
+ h+=`<circle cx="${X(LAY)}" cy="${Y(AUCS[LAY])}" r="6" class="d-red"/>`;
+ h+=`<text class="axt" x="${l}" y="14">AUROC by layer</text>`;
+ [0,12,24,36].forEach(L=>{if(W<420&&L%24)return;h+=`<text class="axt" x="${X(L)}" y="${H-6}" text-anchor="middle">${L}</text>`});
+ s.innerHTML=h}
+function drawRoc(){const s=$('#roc'),W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;const l=46,r=14,t=12,b=40,sz=Math.min(W-l-r,H-t-b),X=v=>l+v*sz,Y=v=>t+(1-v)*sz;
+ const ys=cur.D.map(p=>p.y),idx=cur.sc.map((s,i)=>i).sort((a,c)=>cur.sc[c]-cur.sc[a]);let tp=0,fp=0;const P=NH,Nn=N-NH,pts=[[0,0]];
+ idx.forEach(i=>{if(ys[i])tp++;else fp++;pts.push([fp/Nn,tp/P])});
+ const m=metrics();
+ let h=`<rect x="${l}" y="${t}" width="${sz}" height="${sz}" fill="none" class="ax"/><line class="dash" x1="${X(0)}" y1="${Y(0)}" x2="${X(1)}" y2="${Y(1)}"/>`;
+ h+=`<polyline class="ln" points="${pts.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`;
+ h+=`<circle cx="${X(m.fp/Nn)}" cy="${Y(m.tp/P)}" r="6.5" class="d-red"/>`;
+ h+=`<text class="axt" x="${l+sz/2}" y="${t+sz+30}" text-anchor="middle">false-alarm rate (grounded flagged)</text>`;
+ h+=`<text class="axt" transform="translate(${l-30},${t+sz/2}) rotate(-90)" text-anchor="middle">hallucinations caught</text>`;
+ h+=`<text class="axt" x="${X(0)}" y="${t+sz+14}" text-anchor="middle">0</text><text class="axt" x="${X(1)}" y="${t+sz+14}" text-anchor="middle">1</text><text class="axt" x="${l-6}" y="${Y(1)+4}" text-anchor="end">1</text>`;
+ s.innerHTML=h}
+function d4(){
+ $('#d4Lv').textContent=LAY;$('#d4tv').textContent=TH.toFixed(2);
+ const m=metrics(),prec=m.tp+m.fp?m.tp/(m.tp+m.fp):0;
+ $('#m_auc').textContent=cur.auc.toFixed(3);$('#m_rec').textContent=pct(m.tp/NH);$('#m_pre').textContent=pct(prec);$('#m_flag').textContent=pct((m.tp+m.fp)/N);
+ $('#cm').innerHTML=`<tr><th></th><th>flagged</th><th>shown</th></tr><tr><th>actually hallucinated</th><td>${m.tp} caught</td><td>${m.fn} missed</td></tr><tr><th>actually grounded</th><td>${m.fp} false alarms</td><td>${m.tn} fine</td></tr>`;
+ drawSc();drawLc();drawRoc()}
+$('#d4L').addEventListener('input',e=>{LAY=+e.target.value;compute();d4()});
+$('#d4t').addEventListener('input',e=>{TH=+e.target.value;d4()});
+compute();d4();
+const ro4=new ResizeObserver(()=>{drawSc();drawLc();drawRoc()});
+['#sc','#lc','#roc'].forEach(q=>ro4.observe($(q)));
+
+/* D5 guardrail */
+const S5=[['The Eiffel Tower was completed in 1889.',.08],['It stands about 330 metres tall.',.14],['Gustave Eiffel personally drew its original design.',.71],["It remained the world's tallest structure until 1950.",.88]];
+let t5=.5,mode='flag';
+function d5(){
+ $('#g5tv').textContent=t5.toFixed(2);
+ $('#g5s').innerHTML=S5.map(([s,r])=>{const f=r>=t5;return `<div class="sent"><span>${s}</span><div class="bar"><i style="width:${r*100}%"></i></div><b style="color:${f?'var(--red)':'var(--safe)'};text-align:right">${r.toFixed(2)} ${f?'held':'pass'}</b></div>`}).join('');
+ const held=S5.filter(([,r])=>r>=t5).length;let o;
+ if(mode==='abstain'&&held)o=`<p><mark class="bad">I can't answer this reliably from the provided document.</mark></p><p class="note">${held} of 4 sentences scored above the threshold, so the whole answer was withheld.</p>`;
+ else if(mode==='remove')o=`<p>${S5.filter(([,r])=>r<t5).map(([s])=>s).join(' ')||'<i>(nothing left to show)</i>'}</p>${held?`<p class="note">${held} sentence${held>1?'s':''} withheld as unsupported by the document.</p>`:''}`;
+ else o=`<p>${S5.map(([s,r])=>r>=t5?`<mark class="bad">[unverified] ${s}</mark>`:s).join(' ')}</p>`;
+ $('#g5o').innerHTML=o}
+$('#g5t').addEventListener('input',e=>{t5=+e.target.value;d5()});
+$$('[data-m]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.m;$$('[data-m]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));d5()}));
+d5();
+}
+</script>
+</body>
+</html>
