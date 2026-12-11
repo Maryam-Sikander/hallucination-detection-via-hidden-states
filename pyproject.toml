@@ -1,0 +1,12 @@
+[project]
+name = "hds"
+version = "0.1.0"
+description = "Hallucination detection via hidden states: probes on LLM internals for RAG faithfulness"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
